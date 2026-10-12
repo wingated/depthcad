@@ -36,9 +36,9 @@ test('partial coverage blends proportionally', () => {
 });
 
 test('shape raster: flat rect is exact, ring has hole, dome peaks mid-ring', () => {
-  const r = renderShape({ shape: 'rect', w: 20, h: 20, inner: 0, corner: 0, profile: 'flat', low: 0, high: 0.75 }, 20, 20);
+  const r = renderShape({ shape: 'rect', w: 20, h: 20, ring: 0, corner: 0, profile: 'flat', low: 0, high: 0.75 }, 20, 20);
   assert.equal(r.height[10 * 20 + 10], 0.75); assert.equal(r.coverage[10 * 20 + 10], 1);
-  const ring = renderShape({ shape: 'ellipse', w: 100, h: 100, inner: 0.507, corner: 0, profile: 'dome', low: 0, high: 1 }, 100, 100);
+  const ring = renderShape({ shape: 'ellipse', w: 100, h: 100, ring: 24.65, corner: 0, profile: 'dome', low: 0, high: 1 }, 100, 100);
   assert.equal(ring.coverage[50 * 100 + 50], 0);           // hole
   assert.ok(ring.height[50 * 100 + 87] > 0.95);            // mid-ring crest (r = 37.5 of 25..50)
   assert.equal(ring.coverage[0], 0);                       // corner is outside the circle
@@ -46,8 +46,8 @@ test('shape raster: flat rect is exact, ring has hole, dome peaks mid-ring', () 
 });
 
 test('scallop profile is the concave inverse of dome', () => {
-  const dome = renderShape({ shape: 'ellipse', w: 100, h: 100, inner: 0, profile: 'dome', low: 0, high: 1 }, 100, 100);
-  const sc = renderShape({ shape: 'ellipse', w: 100, h: 100, inner: 0, profile: 'scallop', low: 0, high: 1 }, 100, 100);
+  const dome = renderShape({ shape: 'ellipse', w: 100, h: 100, ring: 0, profile: 'dome', low: 0, high: 1 }, 100, 100);
+  const sc = renderShape({ shape: 'ellipse', w: 100, h: 100, ring: 0, profile: 'scallop', low: 0, high: 1 }, 100, 100);
   const i = 50 * 100 + 75; // half-way from centre to edge
   assert.ok(dome.height[i] > 0.85 && sc.height[i] < 0.15 && sc.height[i] > 0, `dome ${dome.height[i].toFixed(3)} scallop ${sc.height[i].toFixed(3)}`);
   assert.ok(sc.height[50 * 100 + 50] > 0.8); // steep near the centre (k = 0.986 -> 0.83), reaching 1 at the centre point
