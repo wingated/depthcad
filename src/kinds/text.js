@@ -1,5 +1,7 @@
 import { registerKind } from '../engine/kinds.js';
 import { createRaster } from '../engine/raster.js';
+import { signedOutlineDistance } from '../engine/sdf.js';
+import { resolveProfile, profileLUT, profileKey, lutAt } from '../engine/profile.js';
 
 // Text is laid out by a pluggable layout (params.layout.kind). A layout provides
 //   measure(p, ctx2d) -> metrics {w, h, ...}   natural box in local px, centred at 0,0
@@ -63,6 +65,8 @@ function textMetrics(n) {
   n._tm = { key, m }; return m;
 }
 
+const chiselled = p => !!p.chisel && p.chisel !== 'none';
+
 registerKind({
   kind: 'text', label: 'Text', icon: 'T',
   schema: {
@@ -76,12 +80,16 @@ registerKind({
     align: { type: 'enum', label: 'Align', default: 'center', options: { left: 'Left', center: 'Center', right: 'Right' } },
     value: { type: 'depth', label: 'Value', default: 1 },
     layout: { type: 'layout', label: 'Layout', default: { kind: 'linear' } },
+    chisel: { type: 'enum', label: 'Chisel', default: 'none', options: { none: 'None (flat)', cut: 'V-cut (incised)', ridge: 'Ridge (raised)' } },
+    chiselDepth: { type: 'depth', label: 'Chisel depth', default: 0.3, showIf: chiselled },
+    chiselWidth: { type: 'number', label: 'Slope run (px)', default: 12, min: 0.5, max: 1000, step: 0.5, slider: true, showIf: chiselled },
+    chiselProfile: { type: 'profile', label: 'Slope profile', default: 'linear', showIf: chiselled },
   },
-  hint: 'Size is in document pixels; the transform scales on top of it. Any installed font works; loaded font files are embedded in the project.',
-  init(n, doc) { n.params.size = Math.round(Math.min(doc.w, doc.h) / 8); },
+  hint: 'Size is in document pixels; the transform scales on top of it. Any installed font works; loaded font files are embedded in the project. Chisel slopes the letters from their outline toward the stroke centreline over the slope run: V-cut starts at Value on the outline and sinks by the chisel depth (blend it with Clamp or Replace to carve it into a surface at that level); Ridge peaks at Value and starts the chisel depth lower. Strokes narrower than twice the slope run end in a sharp V. The slope profile is any edge profile (Linear is a straight V).',
+  init(n, doc) { n.params.size = Math.round(Math.min(doc.w, doc.h) / 8); n.params.chiselWidth = Math.max(1, Math.round(n.params.size * 0.09)); },
   measure(n) { const m = textMetrics(n); return { w: m.w, h: m.h }; },
-  cacheKey(n) { return metricsKey(n.params) + '|' + n.params.value; },
-  render(n, { cw, ch }) {
+  cacheKey(n, ctx) { const p = n.params; return metricsKey(p) + '|' + p.value + (chiselled(p) ? `|${p.chisel},${p.chiselDepth},${p.chiselWidth}|` + profileKey(resolveProfile(p.chiselProfile, ctx.assets)) : ''); },
+  render(n, { cw, ch, ctx: rctx }) {
     const m = textMetrics(n);
     const c = makeCanvas(cw, ch); const ctx = c.getContext('2d');
     ctx.setTransform(cw / m.w, 0, 0, ch / m.h, cw / 2, ch / 2); ctx.fillStyle = '#fff';
@@ -89,6 +97,19 @@ registerKind({
     const id = ctx.getImageData(0, 0, cw, ch).data;
     const r = createRaster(cw, ch); const v = n.params.value;
     for (let i = 0, k = 3; i < r.coverage.length; i++, k += 4) { const a = id[k] / 255; if (a > 0) { r.coverage[i] = a; r.height[i] = v; } }
+    const p = n.params;
+    if (chiselled(p)) {
+      // height follows the distance from the glyph outline, through the slope profile (0 at the outline, 1 once
+      // the slope run is covered)
+      const dist = signedOutlineDistance(r.coverage, cw, ch), run = Math.max(1e-6, p.chiselWidth * cw / m.w);
+      const lut = profileLUT(resolveProfile(p.chiselProfile, rctx && rctx.assets)), depth = p.chiselDepth || 0, ridge = p.chisel === 'ridge';
+      for (let i = 0; i < dist.length; i++) {
+        if (!(r.coverage[i] > 0)) continue;
+        const d = dist[i] / run, s = lutAt(lut, d >= 1 ? 0 : d <= 0 ? 1 : 1 - d);
+        const hgt = v - depth * (ridge ? 1 - s : s);
+        r.height[i] = hgt < 0 ? 0 : hgt > 1 ? 1 : hgt;
+      }
+    }
     return r;
   },
 });

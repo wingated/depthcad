@@ -1,5 +1,5 @@
 // Signed-distance primitives (positive inside, in local units) and shape rasterization.
-import { createRaster } from './raster.js';
+import { createRaster, blurFloat } from './raster.js';
 import { lutAt } from './profile.js';
 
 export function ellipseDist(u, v, a, b) {
@@ -80,4 +80,44 @@ export function renderShape(p, cw, ch, coverageOnly = false) {
     }
   }
   return r;
+}
+
+// Distance in pixels from each covered pixel to the outline of an antialiased coverage mask (0 outside).
+// Exact Euclidean distance transform (Felzenszwalb & Huttenlocher) to the nearest pixel that is not fully
+// covered, then corrected by that pixel's own coverage: the outline passes (coverage - 0.5) px beyond its
+// centre. Without the correction the field has pixel-sized stair steps that show as streaks on a slope.
+export function insideDistance(alpha, w, h) {
+  const INF = 1e20, n = w * h, g = new Float64Array(n);
+  for (let i = 0; i < n; i++) g[i] = alpha[i] >= 1 ? INF : 0;
+  const m = Math.max(w, h), f = new Float64Array(m), z = new Float64Array(m + 1), v = new Int32Array(m);
+  const ny = new Int32Array(n), near = new Int32Array(n); // nearest seed: its row after the column pass, then its index
+  for (let x = 0; x < w; x++) edt1d(g, x, w, h, f, v, z, INF, ny, null);
+  for (let y = 0; y < h; y++) edt1d(g, y * w, 1, w, f, v, z, INF, near, ny);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) { const a = alpha[i]; if (!(a > 0)) continue; const d = a >= 1 ? Math.sqrt(g[i]) + alpha[near[i]] - 0.5 : a - 0.5; out[i] = d > 0 ? d : 0; }
+  return out;
+}
+// Signed distance to the outline (positive inside, negative outside), lightly smoothed. The smoothing removes
+// the residual sub-pixel ripple of the transform, which a relief would otherwise show as fine lines on a slope.
+export function signedOutlineDistance(alpha, w, h, smooth = 1.2) {
+  const inv = new Float32Array(alpha.length); for (let i = 0; i < inv.length; i++) inv[i] = 1 - alpha[i];
+  const d = insideDistance(alpha, w, h), o = insideDistance(inv, w, h);
+  for (let i = 0; i < d.length; i++) d[i] -= o[i];
+  return smooth > 0 ? blurFloat(d, w, h, smooth) : d;
+}
+// One pass along a line of the grid. Column pass (rows == null): idx[p] = row of the nearest seed in the column.
+// Row pass: idx[p] = index of the nearest seed, found through the column result `rows` at the winning column.
+function edt1d(grid, offset, stride, length, f, v, z, INF, idx, rows) {
+  v[0] = 0; z[0] = -INF; z[1] = INF; f[0] = grid[offset];
+  for (let q = 1, k = 0, s = 0; q < length; q++) {
+    f[q] = grid[offset + q * stride];
+    const q2 = q * q;
+    do { const r = v[k]; s = (f[q] - f[r] + q2 - r * r) / (q - r) / 2; } while (s <= z[k] && --k > -1);
+    k++; v[k] = q; z[k] = s; z[k + 1] = INF;
+  }
+  for (let q = 0, k = 0; q < length; q++) {
+    while (z[k + 1] < q) k++;
+    const r = v[k], qr = q - r; grid[offset + q * stride] = f[r] + qr * qr;
+    idx[offset + q * stride] = rows ? rows[offset + r] * length + r : r;
+  }
 }

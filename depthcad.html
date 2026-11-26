@@ -852,7 +852,7 @@ function newNode(kind) { return createNode(kind, state.doc); }
 const stripPrivate = (k, v) => (typeof k === 'string' && k.startsWith('_')) ? undefined : v;
 function serializeTree() { return JSON.parse(JSON.stringify(state.root, stripPrivate)); }
 function usedImageIds() { const s = new Set(); walk(state.root, n => { if ((n.kind === 'image' || n.kind === 'mesh') && n.params.imageId) s.add(n.params.imageId); }); return s; }
-function usedProfileIds() { const s = new Set(); walk(state.root, n => { if (n.kind === 'shape') { s.add(n.params.outerProfile); if (n.params.ring > 0) s.add(n.params.innerProfile); } }); return s; }
+function usedProfileIds() { const s = new Set(); walk(state.root, n => { if (n.kind === 'shape') { s.add(n.params.outerProfile); if (n.params.ring > 0) s.add(n.params.innerProfile); } else if (n.kind === 'text' && n.params.chisel && n.params.chisel !== 'none') s.add(n.params.chiselProfile); }); return s; }
 function usedToolIds() { const s = new Set(); walk(state.root, n => { if (n.kind.startsWith('tool:')) s.add(n.kind.slice(5)); }); return s; }
 function usedMeshIds() { const s = new Set(); walk(state.root, n => { if (n.kind === 'mesh' && n.params.meshId && n.params.embed !== false) s.add(n.params.meshId); }); return s; }
 
@@ -1191,7 +1191,7 @@ function createNode(kind, doc) {
   return n;
 }
 
-const BLEND_MODES = { max: 'Union (max)', min: 'Clamp (min)', replace: 'Replace', cut: 'Cut below', keep: 'Keep below' };
+const BLEND_MODES = { max: 'Union (max)', min: 'Clamp (min)', replace: 'Replace', cut: 'Cut below', keep: 'Keep below', add: 'Add (sum)', subtract: 'Subtract (difference)' };
 
 Object.defineProperties(__exports, Object.getOwnPropertyDescriptors({ get KINDS() { return KINDS; }, get registerKind() { return registerKind; }, get schemaDefaults() { return schemaDefaults; }, get createNode() { return createNode; }, get BLEND_MODES() { return BLEND_MODES; } }));
 });
@@ -1570,6 +1570,23 @@ registerModifier({
   },
 });
 
+// Unsharp mask: adds back the difference between the height and a blurred copy of it.
+registerModifier({
+  kind: 'sharpen', label: 'Sharpen (detail)',
+  schema: {
+    strength: { type: 'number', label: 'Strength', default: 1, min: 0, max: 5, step: 0.05, slider: true },
+    radius: { type: 'number', label: 'Radius (px)', default: 3, min: 0.5, max: 100, step: 0.5, slider: true },
+  },
+  apply(r, m, scale) {
+    const k = m.strength || 0, rad = (m.radius || 0) * scale; if (!(k > 0) || rad < 0.3) return;
+    // coverage-weighted like Blur, so the uncovered surround does not put a halo on the outline
+    const n = r.w * r.h, pm = new Float32Array(n);
+    for (let i = 0; i < n; i++) pm[i] = r.height[i] * r.coverage[i];
+    const bp = blurFloat(pm, r.w, r.h, rad), bc = blurFloat(r.coverage, r.w, r.h, rad);
+    for (let i = 0; i < n; i++) if (bc[i] > 1e-6 && r.coverage[i] > 0) { const h = r.height[i]; r.height[i] = clamp01(h + k * (h - bp[i] / bc[i])); }
+  },
+});
+
 registerModifier({
   kind: 'offset', label: 'Offset (add height)',
   schema: { amount: { type: 'depth', label: 'Amount', default: 0.1, min: -1, max: 1 } },
@@ -1824,6 +1841,10 @@ function cloneRaster(r) {
 //   max     union of solids (default)        min  clamp: lowers what is under it
 //   replace stamps the source height         cut  removes coverage under the source
 //   keep    keeps only what is under the source (everything else becomes uncovered)
+//   add     element-wise sum with what is under it (source alone where nothing is below)
+//   subtract element-wise difference: lowers what is under it by the source height
+// add and subtract do not clamp, so a signed delta can be built from an add and a subtract; the
+// document is clamped to 0..1 when it is flattened.
 function blendInto(dst, src, mode = 'max') {
   const dh = dst.height, dc = dst.coverage, sh = src.height, sc = src.coverage;
   if (mode === 'keep') {
@@ -1842,7 +1863,7 @@ function blendInto(dst, src, mode = 'max') {
   const x0 = Math.max(dst.origin.x, src.origin.x), y0 = Math.max(dst.origin.y, src.origin.y);
   const x1 = Math.min(dst.origin.x + dst.w, src.origin.x + src.w), y1 = Math.min(dst.origin.y + dst.h, src.origin.y + src.h);
   if (x1 <= x0 || y1 <= y0) return dst;
-  const isMax = mode === 'max', isMin = mode === 'min', isCut = mode === 'cut';
+  const isMax = mode === 'max', isMin = mode === 'min', isCut = mode === 'cut', isAdd = mode === 'add', isSub = mode === 'subtract';
   for (let y = y0; y < y1; y++) {
     let di = (y - dst.origin.y) * dst.w + (x0 - dst.origin.x);
     let si = (y - src.origin.y) * src.w + (x0 - src.origin.x);
@@ -1851,7 +1872,8 @@ function blendInto(dst, src, mode = 'max') {
       const ac = dc[di];
       if (isCut) { dc[di] = ac * (1 - rc); continue; }
       const ah = dh[di], rh = sh[si];
-      const m = isMax ? (ah > rh ? ah : rh) : isMin ? (ah < rh ? ah : rh) : rh;
+      if (isSub) { dh[di] = ah - rc * rh; continue; }
+      const m = isMax ? (ah > rh ? ah : rh) : isMin ? (ah < rh ? ah : rh) : isAdd ? ah + rh : rh;
       const nc = ac + rc - ac * rc;
       dh[di] = nc > 0 ? (ac * rc * m + ac * (1 - rc) * ah + rc * (1 - ac) * rh) / nc : 0;
       dc[di] = nc;
@@ -1878,7 +1900,7 @@ function applyCoverageMask(r, maskCov, maskW, maskH) {
 function flatten(r, bg) {
   const out = new Float32Array(r.w * r.h);
   const h = r.height, c = r.coverage;
-  for (let i = 0; i < out.length; i++) { const cv = c[i]; out[i] = cv >= 1 ? h[i] : h[i] * cv + bg * (1 - cv); }
+  for (let i = 0; i < out.length; i++) { const cv = c[i]; const v = cv >= 1 ? h[i] : h[i] * cv + bg * (1 - cv); out[i] = v < 0 ? 0 : v > 1 ? 1 : v; }
   return out;
 }
 
@@ -1943,7 +1965,7 @@ Object.defineProperties(__exports, Object.getOwnPropertyDescriptors({ get create
 });
 __define('./engine/sdf.js', function (__exports) {
 // Signed-distance primitives (positive inside, in local units) and shape rasterization.
-const { createRaster } = __require('./engine/raster.js');
+const { createRaster, blurFloat } = __require('./engine/raster.js');
 const { lutAt } = __require('./engine/profile.js');
 function ellipseDist(u, v, a, b) {
   if (a <= 0 || b <= 0) return -1e9;
@@ -2025,7 +2047,47 @@ function renderShape(p, cw, ch, coverageOnly = false) {
   return r;
 }
 
-Object.defineProperties(__exports, Object.getOwnPropertyDescriptors({ get ellipseDist() { return ellipseDist; }, get rectDist() { return rectDist; }, get shapeDists() { return shapeDists; }, get shapeDist() { return shapeDist; }, get shapeHalfBand() { return shapeHalfBand; }, get ringFromInnerRatio() { return ringFromInnerRatio; }, get PROFILES() { return PROFILES; }, get profileT() { return profileT; }, get renderShape() { return renderShape; } }));
+// Distance in pixels from each covered pixel to the outline of an antialiased coverage mask (0 outside).
+// Exact Euclidean distance transform (Felzenszwalb & Huttenlocher) to the nearest pixel that is not fully
+// covered, then corrected by that pixel's own coverage: the outline passes (coverage - 0.5) px beyond its
+// centre. Without the correction the field has pixel-sized stair steps that show as streaks on a slope.
+function insideDistance(alpha, w, h) {
+  const INF = 1e20, n = w * h, g = new Float64Array(n);
+  for (let i = 0; i < n; i++) g[i] = alpha[i] >= 1 ? INF : 0;
+  const m = Math.max(w, h), f = new Float64Array(m), z = new Float64Array(m + 1), v = new Int32Array(m);
+  const ny = new Int32Array(n), near = new Int32Array(n); // nearest seed: its row after the column pass, then its index
+  for (let x = 0; x < w; x++) edt1d(g, x, w, h, f, v, z, INF, ny, null);
+  for (let y = 0; y < h; y++) edt1d(g, y * w, 1, w, f, v, z, INF, near, ny);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) { const a = alpha[i]; if (!(a > 0)) continue; const d = a >= 1 ? Math.sqrt(g[i]) + alpha[near[i]] - 0.5 : a - 0.5; out[i] = d > 0 ? d : 0; }
+  return out;
+}
+// Signed distance to the outline (positive inside, negative outside), lightly smoothed. The smoothing removes
+// the residual sub-pixel ripple of the transform, which a relief would otherwise show as fine lines on a slope.
+function signedOutlineDistance(alpha, w, h, smooth = 1.2) {
+  const inv = new Float32Array(alpha.length); for (let i = 0; i < inv.length; i++) inv[i] = 1 - alpha[i];
+  const d = insideDistance(alpha, w, h), o = insideDistance(inv, w, h);
+  for (let i = 0; i < d.length; i++) d[i] -= o[i];
+  return smooth > 0 ? blurFloat(d, w, h, smooth) : d;
+}
+// One pass along a line of the grid. Column pass (rows == null): idx[p] = row of the nearest seed in the column.
+// Row pass: idx[p] = index of the nearest seed, found through the column result `rows` at the winning column.
+function edt1d(grid, offset, stride, length, f, v, z, INF, idx, rows) {
+  v[0] = 0; z[0] = -INF; z[1] = INF; f[0] = grid[offset];
+  for (let q = 1, k = 0, s = 0; q < length; q++) {
+    f[q] = grid[offset + q * stride];
+    const q2 = q * q;
+    do { const r = v[k]; s = (f[q] - f[r] + q2 - r * r) / (q - r) / 2; } while (s <= z[k] && --k > -1);
+    k++; v[k] = q; z[k] = s; z[k + 1] = INF;
+  }
+  for (let q = 0, k = 0; q < length; q++) {
+    while (z[k + 1] < q) k++;
+    const r = v[k], qr = q - r; grid[offset + q * stride] = f[r] + qr * qr;
+    idx[offset + q * stride] = rows ? rows[offset + r] * length + r : r;
+  }
+}
+
+Object.defineProperties(__exports, Object.getOwnPropertyDescriptors({ get ellipseDist() { return ellipseDist; }, get rectDist() { return rectDist; }, get shapeDists() { return shapeDists; }, get shapeDist() { return shapeDist; }, get shapeHalfBand() { return shapeHalfBand; }, get ringFromInnerRatio() { return ringFromInnerRatio; }, get PROFILES() { return PROFILES; }, get profileT() { return profileT; }, get renderShape() { return renderShape; }, get insideDistance() { return insideDistance; }, get signedOutlineDistance() { return signedOutlineDistance; } }));
 });
 __define('./engine/toolkit.js', function (__exports) {
 // Helper library available to extension tools as `lib`. Written as one self-contained
@@ -2373,6 +2435,8 @@ Object.defineProperties(__exports, Object.getOwnPropertyDescriptors({ get migrat
 __define('./kinds/text.js', function (__exports) {
 const { registerKind } = __require('./engine/kinds.js');
 const { createRaster } = __require('./engine/raster.js');
+const { signedOutlineDistance } = __require('./engine/sdf.js');
+const { resolveProfile, profileLUT, profileKey, lutAt } = __require('./engine/profile.js');
 // Text is laid out by a pluggable layout (params.layout.kind). A layout provides
 //   measure(p, ctx2d) -> metrics {w, h, ...}   natural box in local px, centred at 0,0
 //   draw(p, ctx2d, metrics)                    paints the text into a ctx whose origin is the box centre
@@ -2435,6 +2499,8 @@ function textMetrics(n) {
   n._tm = { key, m }; return m;
 }
 
+const chiselled = p => !!p.chisel && p.chisel !== 'none';
+
 registerKind({
   kind: 'text', label: 'Text', icon: 'T',
   schema: {
@@ -2448,12 +2514,16 @@ registerKind({
     align: { type: 'enum', label: 'Align', default: 'center', options: { left: 'Left', center: 'Center', right: 'Right' } },
     value: { type: 'depth', label: 'Value', default: 1 },
     layout: { type: 'layout', label: 'Layout', default: { kind: 'linear' } },
+    chisel: { type: 'enum', label: 'Chisel', default: 'none', options: { none: 'None (flat)', cut: 'V-cut (incised)', ridge: 'Ridge (raised)' } },
+    chiselDepth: { type: 'depth', label: 'Chisel depth', default: 0.3, showIf: chiselled },
+    chiselWidth: { type: 'number', label: 'Slope run (px)', default: 12, min: 0.5, max: 1000, step: 0.5, slider: true, showIf: chiselled },
+    chiselProfile: { type: 'profile', label: 'Slope profile', default: 'linear', showIf: chiselled },
   },
-  hint: 'Size is in document pixels; the transform scales on top of it. Any installed font works; loaded font files are embedded in the project.',
-  init(n, doc) { n.params.size = Math.round(Math.min(doc.w, doc.h) / 8); },
+  hint: 'Size is in document pixels; the transform scales on top of it. Any installed font works; loaded font files are embedded in the project. Chisel slopes the letters from their outline toward the stroke centreline over the slope run: V-cut starts at Value on the outline and sinks by the chisel depth (blend it with Clamp or Replace to carve it into a surface at that level); Ridge peaks at Value and starts the chisel depth lower. Strokes narrower than twice the slope run end in a sharp V. The slope profile is any edge profile (Linear is a straight V).',
+  init(n, doc) { n.params.size = Math.round(Math.min(doc.w, doc.h) / 8); n.params.chiselWidth = Math.max(1, Math.round(n.params.size * 0.09)); },
   measure(n) { const m = textMetrics(n); return { w: m.w, h: m.h }; },
-  cacheKey(n) { return metricsKey(n.params) + '|' + n.params.value; },
-  render(n, { cw, ch }) {
+  cacheKey(n, ctx) { const p = n.params; return metricsKey(p) + '|' + p.value + (chiselled(p) ? `|${p.chisel},${p.chiselDepth},${p.chiselWidth}|` + profileKey(resolveProfile(p.chiselProfile, ctx.assets)) : ''); },
+  render(n, { cw, ch, ctx: rctx }) {
     const m = textMetrics(n);
     const c = makeCanvas(cw, ch); const ctx = c.getContext('2d');
     ctx.setTransform(cw / m.w, 0, 0, ch / m.h, cw / 2, ch / 2); ctx.fillStyle = '#fff';
@@ -2461,6 +2531,19 @@ registerKind({
     const id = ctx.getImageData(0, 0, cw, ch).data;
     const r = createRaster(cw, ch); const v = n.params.value;
     for (let i = 0, k = 3; i < r.coverage.length; i++, k += 4) { const a = id[k] / 255; if (a > 0) { r.coverage[i] = a; r.height[i] = v; } }
+    const p = n.params;
+    if (chiselled(p)) {
+      // height follows the distance from the glyph outline, through the slope profile (0 at the outline, 1 once
+      // the slope run is covered)
+      const dist = signedOutlineDistance(r.coverage, cw, ch), run = Math.max(1e-6, p.chiselWidth * cw / m.w);
+      const lut = profileLUT(resolveProfile(p.chiselProfile, rctx && rctx.assets)), depth = p.chiselDepth || 0, ridge = p.chisel === 'ridge';
+      for (let i = 0; i < dist.length; i++) {
+        if (!(r.coverage[i] > 0)) continue;
+        const d = dist[i] / run, s = lutAt(lut, d >= 1 ? 0 : d <= 0 ? 1 : 1 - d);
+        const hgt = v - depth * (ridge ? 1 - s : s);
+        r.height[i] = hgt < 0 ? 0 : hgt > 1 ? 1 : hgt;
+      }
+    }
     return r;
   },
 });
@@ -2707,7 +2790,7 @@ function documentSummary() {
 }
 
 const SYSTEM = () => `You are the assistant inside DepthCAD, a browser app that builds grayscale depth maps for laser engraving by compositing layers.
-Conventions: depth values are normalized floats 0..1 (0 = deepest/farthest, 1 = highest); the user sees them as ${UNITS[state.doc.unit]}. Coordinates are document pixels, origin top-left, y down; every layer has a centre (x, y), scale (sx, sy), rotation in degrees, a blend mode (max = union, min = clamp, replace, cut = erase below inside, keep = erase below outside), and a modifier stack (levels, curve, clamp, feather, blur, offset). Layers composite bottom to top with per-pixel max. Groups contain layers; a mask node clips the siblings above it inside its group. Shapes and masks store their size in params.w/params.h; images and text use sx/sy. A shape or mask with ring > 0 is a ring/frame: ring is the band thickness in px measured inward from the outer edge (the hole follows the outline, so the band is uniform all round). A shape's edge is shaped by outerProfile (an id: flat, linear, dome, scallop, cosine, ogee, ledge, fluted, steps, or a custom profile in the project) over outerWidth px measured inward from the edge; rings/frames also have innerProfile/innerWidth on the hole edge. To make a new edge profile (a cross-section such as a bead, a cove-and-bead, a ledge), call create_profile with a document {format:"depthcad-profile/1", id, name, points:[{x,y},...], segments:[{kind},...]}: x runs from 0 (inside of the shape, normally y = 1 = full height) to 1 (the edge, normally y = 0), points must be sorted by x, and there is one segment per pair of points with kind line | dome (convex: flat tangent at its start, vertical at its end) | cove (concave: vertical at its start, flat at its end) | smooth | step (horizontal then a vertical drop at the end) | bezier (with c1 and c2 handle points). Then set outerProfile or innerProfile on the shape to the new id.
+Conventions: depth values are normalized floats 0..1 (0 = deepest/farthest, 1 = highest); the user sees them as ${UNITS[state.doc.unit]}. Coordinates are document pixels, origin top-left, y down; every layer has a centre (x, y), scale (sx, sy), rotation in degrees, a blend mode (max = union, min = clamp, replace, cut = erase below inside, keep = erase below outside, add = element-wise sum with what is below, subtract = element-wise difference; add/subtract are not clamped until the document is flattened, so a layer added and a flat 0.5 shape subtracted apply a signed delta), and a modifier stack (levels, curve, clamp, feather, blur, sharpen = unsharp mask with strength and radius, offset). Layers composite bottom to top with per-pixel max. Groups contain layers; a mask node clips the siblings above it inside its group. Shapes and masks store their size in params.w/params.h; images and text use sx/sy. A shape or mask with ring > 0 is a ring/frame: ring is the band thickness in px measured inward from the outer edge (the hole follows the outline, so the band is uniform all round). A shape's edge is shaped by outerProfile (an id: flat, linear, dome, scallop, cosine, ogee, ledge, fluted, steps, or a custom profile in the project) over outerWidth px measured inward from the edge; rings/frames also have innerProfile/innerWidth on the hole edge. A text layer can be chiselled: chisel = cut (V-cut: Value at the glyph outline, sinking by chiselDepth toward the stroke centreline) or ridge (peaks at Value, outline chiselDepth lower), over chiselWidth px from the outline, shaped by chiselProfile (a profile id; linear is a straight V). To make a new edge profile (a cross-section such as a bead, a cove-and-bead, a ledge), call create_profile with a document {format:"depthcad-profile/1", id, name, points:[{x,y},...], segments:[{kind},...]}: x runs from 0 (inside of the shape, normally y = 1 = full height) to 1 (the edge, normally y = 0), points must be sorted by x, and there is one segment per pair of points with kind line | dome (convex: flat tangent at its start, vertical at its end) | cove (concave: vertical at its start, flat at its end) | smooth | step (horizontal then a vertical drop at the end) | bezier (with c1 and c2 handle points). Then set outerProfile or innerProfile on the shape to the new id.
 You act through tools: call get_document first to see the current state, then run_commands to change it. Batch several commands in one run_commands call. Report ids returned by add/group so you can refer to them. Use sample_values to verify heights at points when it matters.
 When the user wants geometry the built-in kinds cannot express (patterns, repeated shapes, procedural textures, text on paths), write an extension tool with create_tool: a JSON document {format:"depthcad-tool/1", id, name, version, description, schema, measure, render}. schema maps parameter names to {type: number|int|bool|enum|depth|text|string, label, default, min, max, step, slider, options}. measure is a JS function body (p, lib) returning {w, h} in local px. render is a JS function body (p, r, lib): r = {w, h, height, coverage, scale, nat} is the raster to fill (height and coverage are Float32Array 0..1, local coords are centred at 0,0, scale = pixels per local unit). Prefer lib.each((u, v) => value) which sets each pixel from local coords: return a height, or [height, coverage], or null. lib has sdf.{circle, ellipse, box, ring, segment, polygon, star, union, intersect, subtract, rotate} (signed distance, positive inside), aa(d) for antialiased coverage, profile(kind, d, dmax) for flat|linear|dome|scallop|cosine|bevel, noise2/fbm, clamp/mix/smoothstep, add(x, y, h, c) for union-compositing pixels, and canvas()/fromCanvas(ctx, height) for drawing text or paths with Canvas 2D in local units. create_tool test-renders the tool and returns errors; fix them and retry. After creating a tool, add a layer that uses it with run_commands (kind "tool:<id>") and position it.
 Keep replies brief: say what you did and what the user can adjust.`;
@@ -3131,7 +3214,7 @@ function helpDialog() {
   const body = el('div', 'hint'); body.style.whiteSpace = 'pre-wrap';
   body.innerHTML = `Build depth maps for laser engraving by compositing layers. 0 is deepest, the maximum value is highest.
 
-<b>Layers</b> composite bottom-to-top with a per-pixel <b>max</b> ("Union"), so overlapping geometry intersects realistically. Other blend modes: <b>Clamp</b> (min), <b>Replace</b>, <b>Cut</b> (erase everything below inside the layer), <b>Keep</b> (erase everything below outside it).
+<b>Layers</b> composite bottom-to-top with a per-pixel <b>max</b> ("Union"), so overlapping geometry intersects realistically. Other blend modes: <b>Clamp</b> (min), <b>Replace</b>, <b>Cut</b> (erase everything below inside the layer), <b>Keep</b> (erase everything below outside it), <b>Add</b> and <b>Subtract</b> (element-wise sum and difference with what is below, for laying one image's detail over another).
 
 <b>Groups</b> nest layers; moving a group moves its contents. <b>Masks</b> are layers of their own: a mask clips every layer above it in the same group. "Add mask" on a layer wraps it in a group with a mask.
 
@@ -3740,7 +3823,7 @@ function buildProps() {
   for (const [k, d] of Object.entries(MODIFIERS)) { const o = el('option', null, d.label); o.value = k; addSel.appendChild(o); }
   addSel.addEventListener('change', () => { if (addSel.value) { cmd.addModifier(id, addSel.value); } addSel.value = ''; });
   const ms = section('Modifiers', addSel);
-  if (!n.modifiers.length) ms.appendChild(el('div', 'hint', n.kind === 'group' ? 'Modifiers on a group apply to everything inside it.' : 'Levels, Curve, Clamp, Feather, Blur and Offset are applied in order.'));
+  if (!n.modifiers.length) ms.appendChild(el('div', 'hint', n.kind === 'group' ? 'Modifiers on a group apply to everything inside it.' : 'Levels, Curve, Clamp, Feather, Blur, Sharpen and Offset are applied in order.'));
   n.modifiers.forEach((m, i) => {
     const d = MODIFIERS[m.kind]; if (!d) return;
     const box = el('div', 'modbox' + (m.enabled === false ? ' off' : '')); const hdr = el('div', 'hdr');

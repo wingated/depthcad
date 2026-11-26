@@ -52,7 +52,7 @@ export function newNode(kind) { return createNode(kind, state.doc); }
 const stripPrivate = (k, v) => (typeof k === 'string' && k.startsWith('_')) ? undefined : v;
 export function serializeTree() { return JSON.parse(JSON.stringify(state.root, stripPrivate)); }
 export function usedImageIds() { const s = new Set(); walk(state.root, n => { if ((n.kind === 'image' || n.kind === 'mesh') && n.params.imageId) s.add(n.params.imageId); }); return s; }
-export function usedProfileIds() { const s = new Set(); walk(state.root, n => { if (n.kind === 'shape') { s.add(n.params.outerProfile); if (n.params.ring > 0) s.add(n.params.innerProfile); } }); return s; }
+export function usedProfileIds() { const s = new Set(); walk(state.root, n => { if (n.kind === 'shape') { s.add(n.params.outerProfile); if (n.params.ring > 0) s.add(n.params.innerProfile); } else if (n.kind === 'text' && n.params.chisel && n.params.chisel !== 'none') s.add(n.params.chiselProfile); }); return s; }
 export function usedToolIds() { const s = new Set(); walk(state.root, n => { if (n.kind.startsWith('tool:')) s.add(n.kind.slice(5)); }); return s; }
 export function usedMeshIds() { const s = new Set(); walk(state.root, n => { if (n.kind === 'mesh' && n.params.meshId && n.params.embed !== false) s.add(n.params.meshId); }); return s; }
 

@@ -163,7 +163,7 @@ export function buildProps() {
   for (const [k, d] of Object.entries(MODIFIERS)) { const o = el('option', null, d.label); o.value = k; addSel.appendChild(o); }
   addSel.addEventListener('change', () => { if (addSel.value) { cmd.addModifier(id, addSel.value); } addSel.value = ''; });
   const ms = section('Modifiers', addSel);
-  if (!n.modifiers.length) ms.appendChild(el('div', 'hint', n.kind === 'group' ? 'Modifiers on a group apply to everything inside it.' : 'Levels, Curve, Clamp, Feather, Blur and Offset are applied in order.'));
+  if (!n.modifiers.length) ms.appendChild(el('div', 'hint', n.kind === 'group' ? 'Modifiers on a group apply to everything inside it.' : 'Levels, Curve, Clamp, Feather, Blur, Sharpen and Offset are applied in order.'));
   n.modifiers.forEach((m, i) => {
     const d = MODIFIERS[m.kind]; if (!d) return;
     const box = el('div', 'modbox' + (m.enabled === false ? ' off' : '')); const hdr = el('div', 'hdr');

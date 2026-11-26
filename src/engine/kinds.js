@@ -31,4 +31,4 @@ export function createNode(kind, doc) {
   return n;
 }
 
-export const BLEND_MODES = { max: 'Union (max)', min: 'Clamp (min)', replace: 'Replace', cut: 'Cut below', keep: 'Keep below' };
+export const BLEND_MODES = { max: 'Union (max)', min: 'Clamp (min)', replace: 'Replace', cut: 'Cut below', keep: 'Keep below', add: 'Add (sum)', subtract: 'Subtract (difference)' };

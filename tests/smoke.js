@@ -60,6 +60,29 @@ function check(cond, msg) { if (!cond) throw new Error('FAIL: ' + msg); console.
     check(r.outsideMask === 0, 'mask clips the image');
     check(Math.abs(r.text - 240 / 255) < 0.01, 'text renders at its value (' + r.text.toFixed(3) + ')');
 
+    // chiselled text: a ridge slopes up from the outline to the value; add/subtract blends; sharpen modifier
+    r = await page.evaluate(async () => {
+      const { cmd, state } = depthcad;
+      const txt = state.root.children.find(c => c.kind === 'text');
+      const scan = async () => { const out = await depthcad.renderFull(); let max = 0, mid = 0; for (let y = 760; y < 840; y++) for (let x = 400; x < 624; x++) { const v = out.height[y * out.w + x]; if (v > max) max = v; if (v > 0.76 && v < 0.92) mid++; } return { max, mid, corner: out.height[20 * out.w + 20] }; };
+      const flat = await scan();
+      cmd.setParams(txt.id, { chisel: 'ridge', chiselDepth: 0.2, chiselWidth: 3, chiselProfile: 'linear' });
+      const ridge = await scan();
+      cmd.setParams(txt.id, { chisel: 'cut', chiselDepth: 0.4, chiselWidth: 40 });
+      const cut = await scan();
+      cmd.setParams(txt.id, { chisel: 'none' });
+      const add = cmd.add('shape', { shape: 'rect', w: 30, h: 30, outerProfile: 'flat', high: 0.25 }, { parentId: 'root', node: { x: 20, y: 20, blend: 'add' } });
+      const a1 = (await scan()).corner;
+      cmd.add('shape', { shape: 'rect', w: 30, h: 30, outerProfile: 'flat', high: 0.1 }, { parentId: 'root', node: { x: 20, y: 20, blend: 'subtract' } });
+      const a2 = (await scan()).corner;
+      cmd.addModifier(add.id, 'sharpen');
+      const a3 = (await scan()).corner;
+      return { flat, ridge, cut, a1, a2, a3 };
+    });
+    check(Math.abs(r.ridge.max - 240 / 255) < 0.01 && r.ridge.mid > r.flat.mid * 3 + 50, `ridge text slopes up to its value (max ${r.ridge.max.toFixed(3)}, slope px ${r.flat.mid} -> ${r.ridge.mid})`);
+    check(r.cut.max > 0.8 && r.cut.max <= 240 / 255 + 1e-6 && r.cut.mid > r.flat.mid * 3 + 50, `V-cut text sinks from its value (max ${r.cut.max.toFixed(3)}, slope px ${r.cut.mid})`);
+    check(Math.abs(r.a1 - 0.25) < 1e-3 && Math.abs(r.a2 - 0.15) < 1e-3 && Math.abs(r.a3 - 0.15) < 1e-3, `add / subtract blends (${r.a1.toFixed(3)}, ${r.a2.toFixed(3)}, ${r.a3.toFixed(3)})`);
+
     // 16-bit PNG export and re-import round trip
     r = await page.evaluate(async () => {
       const bytes = await depthcad.encode16();

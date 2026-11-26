@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRaster, fillRaster, blendInto, flatten, blurFloat } from '../src/engine/raster.js';
 import { resampleToDoc } from '../src/engine/transform.js';
-import { renderShape } from '../src/engine/sdf.js';
+import { renderShape, insideDistance, signedOutlineDistance } from '../src/engine/sdf.js';
 import { applyModifiers, createModifier } from '../src/engine/modifiers.js';
 import { toU8, toU16 } from '../src/engine/dither.js';
 import { decodePNG, encodeGrayPNG } from '../src/engine/png.js';
@@ -151,4 +151,39 @@ test('interactive (reduced-detail) frames never leave stale low-resolution group
   const fresh = renderDocument(state, 0.25, false, new Map(), false);
   let maxDiff = 0; for (let i = 0; i < after.height.length; i++) maxDiff = Math.max(maxDiff, Math.abs(after.height[i] - fresh.height[i]));
   assert.ok(maxDiff < 1e-6, 'max diff ' + maxDiff);
+});
+
+test('add and subtract blend modes are element-wise and clamp only on flatten', () => {
+  const t = () => fillRaster(createRaster(4, 1), 0.5, 1);
+  const src = createRaster(3, 1, 1, 0); src.height.set([0.25, 0.7, 0.3]); src.coverage.set([1, 1, 0]);
+  let d = blendInto(t(), src, 'add'); assert.deepEqual([...d.height].map(v => +v.toFixed(3)), [0.5, 0.75, 1.2, 0.5]);
+  assert.deepEqual([...flatten(d, 0)].map(v => +v.toFixed(3)), [0.5, 0.75, 1, 0.5]);
+  const half = fillRaster(createRaster(4, 1), 0.5, 1);
+  blendInto(d, half, 'subtract'); assert.deepEqual([...d.height].map(v => +v.toFixed(3)), [0, 0.25, 0.7, 0]); // base + (delta - 0.5)
+  d = blendInto(t(), src, 'subtract'); assert.deepEqual([...d.height].map(v => +v.toFixed(3)), [0.5, 0.25, -0.2, 0.5]);
+  assert.deepEqual([...d.coverage], [1, 1, 1, 1]);
+  // add onto nothing leaves the source; subtract from nothing leaves nothing
+  d = blendInto(createRaster(4, 1), src, 'add'); assert.deepEqual([...d.coverage], [0, 1, 1, 0]); assert.ok(Math.abs(d.height[1] - 0.25) < 1e-6);
+  d = blendInto(createRaster(4, 1), src, 'subtract'); assert.deepEqual([...d.coverage], [0, 0, 0, 0]);
+});
+
+test('sharpen modifier steepens an edge and leaves flats alone', () => {
+  const r = fillRaster(createRaster(40, 1), 0.3, 1); for (let i = 20; i < 40; i++) r.height[i] = 0.6;
+  const s = createModifier('sharpen'); Object.assign(s, { strength: 1, radius: 2 });
+  applyModifiers(r, [s], 1);
+  assert.ok(Math.abs(r.height[2] - 0.3) < 1e-4 && Math.abs(r.height[37] - 0.6) < 1e-4, 'flats unchanged');
+  assert.ok(r.height[19] < 0.29 && r.height[20] > 0.61, `edge overshoots (${r.height[19]}, ${r.height[20]})`);
+  const z = fillRaster(createRaster(8, 1), 0.3, 1); s.strength = 0; applyModifiers(z, [s], 1); assert.ok(z.height.every(v => Math.abs(v - 0.3) < 1e-6));
+});
+
+test('insideDistance measures distance to the outline with sub-pixel seeds', () => {
+  const w = 21, h = 21, a = new Float32Array(w * h);
+  for (let y = 5; y <= 15; y++) for (let x = 5; x <= 15; x++) a[y * w + x] = 1; // 11 px square
+  let d = insideDistance(a, w, h);
+  assert.equal(d[0], 0); assert.equal(d[10 * w + 5], 0.5); assert.equal(d[10 * w + 10], 5.5); assert.equal(d[6 * w + 14], 1.5); // the outline is half a pixel short of the first empty pixel
+  for (let y = 5; y <= 15; y++) a[y * w + 4] = 0.75; // an antialiased left edge a quarter pixel further out
+  d = insideDistance(a, w, h);
+  assert.ok(Math.abs(d[10 * w + 4] - 0.25) < 1e-6); assert.ok(Math.abs(d[10 * w + 5] - 1.25) < 1e-6);
+  const sd = signedOutlineDistance(a, w, h, 0);
+  assert.ok(Math.abs(sd[10 * w + 4] - 0.25) < 1e-6 && Math.abs(sd[10 * w + 17] + 1.5) < 1e-6 && Math.abs(sd[10 * w + 12] - 3.5) < 1e-6);
 });

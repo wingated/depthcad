@@ -91,6 +91,23 @@ registerModifier({
   },
 });
 
+// Unsharp mask: adds back the difference between the height and a blurred copy of it.
+registerModifier({
+  kind: 'sharpen', label: 'Sharpen (detail)',
+  schema: {
+    strength: { type: 'number', label: 'Strength', default: 1, min: 0, max: 5, step: 0.05, slider: true },
+    radius: { type: 'number', label: 'Radius (px)', default: 3, min: 0.5, max: 100, step: 0.5, slider: true },
+  },
+  apply(r, m, scale) {
+    const k = m.strength || 0, rad = (m.radius || 0) * scale; if (!(k > 0) || rad < 0.3) return;
+    // coverage-weighted like Blur, so the uncovered surround does not put a halo on the outline
+    const n = r.w * r.h, pm = new Float32Array(n);
+    for (let i = 0; i < n; i++) pm[i] = r.height[i] * r.coverage[i];
+    const bp = blurFloat(pm, r.w, r.h, rad), bc = blurFloat(r.coverage, r.w, r.h, rad);
+    for (let i = 0; i < n; i++) if (bc[i] > 1e-6 && r.coverage[i] > 0) { const h = r.height[i]; r.height[i] = clamp01(h + k * (h - bp[i] / bc[i])); }
+  },
+});
+
 registerModifier({
   kind: 'offset', label: 'Offset (add height)',
   schema: { amount: { type: 'depth', label: 'Amount', default: 0.1, min: -1, max: 1 } },

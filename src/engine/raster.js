@@ -20,6 +20,10 @@ export function cloneRaster(r) {
 //   max     union of solids (default)        min  clamp: lowers what is under it
 //   replace stamps the source height         cut  removes coverage under the source
 //   keep    keeps only what is under the source (everything else becomes uncovered)
+//   add     element-wise sum with what is under it (source alone where nothing is below)
+//   subtract element-wise difference: lowers what is under it by the source height
+// add and subtract do not clamp, so a signed delta can be built from an add and a subtract; the
+// document is clamped to 0..1 when it is flattened.
 export function blendInto(dst, src, mode = 'max') {
   const dh = dst.height, dc = dst.coverage, sh = src.height, sc = src.coverage;
   if (mode === 'keep') {
@@ -38,7 +42,7 @@ export function blendInto(dst, src, mode = 'max') {
   const x0 = Math.max(dst.origin.x, src.origin.x), y0 = Math.max(dst.origin.y, src.origin.y);
   const x1 = Math.min(dst.origin.x + dst.w, src.origin.x + src.w), y1 = Math.min(dst.origin.y + dst.h, src.origin.y + src.h);
   if (x1 <= x0 || y1 <= y0) return dst;
-  const isMax = mode === 'max', isMin = mode === 'min', isCut = mode === 'cut';
+  const isMax = mode === 'max', isMin = mode === 'min', isCut = mode === 'cut', isAdd = mode === 'add', isSub = mode === 'subtract';
   for (let y = y0; y < y1; y++) {
     let di = (y - dst.origin.y) * dst.w + (x0 - dst.origin.x);
     let si = (y - src.origin.y) * src.w + (x0 - src.origin.x);
@@ -47,7 +51,8 @@ export function blendInto(dst, src, mode = 'max') {
       const ac = dc[di];
       if (isCut) { dc[di] = ac * (1 - rc); continue; }
       const ah = dh[di], rh = sh[si];
-      const m = isMax ? (ah > rh ? ah : rh) : isMin ? (ah < rh ? ah : rh) : rh;
+      if (isSub) { dh[di] = ah - rc * rh; continue; }
+      const m = isMax ? (ah > rh ? ah : rh) : isMin ? (ah < rh ? ah : rh) : isAdd ? ah + rh : rh;
       const nc = ac + rc - ac * rc;
       dh[di] = nc > 0 ? (ac * rc * m + ac * (1 - rc) * ah + rc * (1 - ac) * rh) / nc : 0;
       dc[di] = nc;
@@ -74,7 +79,7 @@ export function applyCoverageMask(r, maskCov, maskW, maskH) {
 export function flatten(r, bg) {
   const out = new Float32Array(r.w * r.h);
   const h = r.height, c = r.coverage;
-  for (let i = 0; i < out.length; i++) { const cv = c[i]; out[i] = cv >= 1 ? h[i] : h[i] * cv + bg * (1 - cv); }
+  for (let i = 0; i < out.length; i++) { const cv = c[i]; const v = cv >= 1 ? h[i] : h[i] * cv + bg * (1 - cv); out[i] = v < 0 ? 0 : v > 1 ? 1 : v; }
   return out;
 }
 

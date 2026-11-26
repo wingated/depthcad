@@ -55,7 +55,7 @@ export function helpDialog() {
   const body = el('div', 'hint'); body.style.whiteSpace = 'pre-wrap';
   body.innerHTML = `Build depth maps for laser engraving by compositing layers. 0 is deepest, the maximum value is highest.
 
-<b>Layers</b> composite bottom-to-top with a per-pixel <b>max</b> ("Union"), so overlapping geometry intersects realistically. Other blend modes: <b>Clamp</b> (min), <b>Replace</b>, <b>Cut</b> (erase everything below inside the layer), <b>Keep</b> (erase everything below outside it).
+<b>Layers</b> composite bottom-to-top with a per-pixel <b>max</b> ("Union"), so overlapping geometry intersects realistically. Other blend modes: <b>Clamp</b> (min), <b>Replace</b>, <b>Cut</b> (erase everything below inside the layer), <b>Keep</b> (erase everything below outside it), <b>Add</b> and <b>Subtract</b> (element-wise sum and difference with what is below, for laying one image's detail over another).
 
 <b>Groups</b> nest layers; moving a group moves its contents. <b>Masks</b> are layers of their own: a mask clips every layer above it in the same group. "Add mask" on a layer wraps it in a group with a mask.
 
