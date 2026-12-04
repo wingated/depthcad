@@ -59,13 +59,15 @@ export function helpDialog() {
 
 <b>Groups</b> nest layers; moving a group moves its contents. <b>Masks</b> are layers of their own: a mask clips every layer above it in the same group. "Add mask" on a layer wraps it in a group with a mask.
 
-<b>Modifiers</b> (Levels, Curve, Clamp, Feather, Blur, Offset) are applied per layer, in order. A modifier on a group acts on everything in it.
+<b>Modifiers</b> (Levels, Curve, Clamp, Feather, Blur, Sharpen, Offset) are applied per layer, in order. A modifier on a group acts on everything in it.
 
 <b>Canvas</b>: drag a layer to move it, drag handles to scale (<kbd>Shift</kbd> toggles the aspect lock, <kbd>Alt</kbd> scales about the centre), drag the round handle to rotate (<kbd>Shift</kbd> snaps to 15°). <kbd>Shift</kbd>-click adds to the selection; drag on empty space for a marquee. Moving snaps to the document and to other layers (hold <kbd>Ctrl</kbd>/<kbd>Cmd</kbd> to disable). Wheel or pinch to zoom, hold <kbd>Space</kbd> or use the middle/right button to pan, arrow keys nudge (<kbd>Shift</kbd> = 10 px).
 
 <b>Shortcuts</b>: <kbd>Ctrl+Z</kbd>/<kbd>Ctrl+Shift+Z</kbd> undo/redo, <kbd>Ctrl+C</kbd>/<kbd>Ctrl+V</kbd> copy/paste, <kbd>Ctrl+D</kbd> duplicate, <kbd>Ctrl+G</kbd>/<kbd>Ctrl+Shift+G</kbd> group/ungroup, <kbd>Del</kbd> delete, <kbd>Ctrl+A</kbd> select all, <kbd>Ctrl+S</kbd> save, <kbd>Ctrl+O</kbd> open, <kbd>Ctrl+E</kbd> export, <kbd>F</kbd> fit, <kbd>1</kbd> 100%, <kbd>Esc</kbd> deselect.
 
 <b>3D view</b>: drag to orbit, wheel to zoom, right-drag / <kbd>Shift</kbd>-drag to pan.
+
+<b>SVG</b> files import like images: the drawing is rendered to grayscale at a size you choose (brightness becomes height, transparency stays transparent).
 
 Projects (.dcad.json) embed images and fonts. The project is also autosaved in this browser. Export writes 8-bit (dithered) or 16-bit grayscale PNG.`;
   openModal('DepthCAD', body, [btn('Close', closeModal, 'primary')]);

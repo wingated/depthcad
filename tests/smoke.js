@@ -83,6 +83,22 @@ function check(cond, msg) { if (!cond) throw new Error('FAIL: ' + msg); console.
     check(r.cut.max > 0.8 && r.cut.max <= 240 / 255 + 1e-6 && r.cut.mid > r.flat.mid * 3 + 50, `V-cut text sinks from its value (max ${r.cut.max.toFixed(3)}, slope px ${r.cut.mid})`);
     check(Math.abs(r.a1 - 0.25) < 1e-3 && Math.abs(r.a2 - 0.15) < 1e-3 && Math.abs(r.a3 - 0.15) < 1e-3, `add / subtract blends (${r.a1.toFixed(3)}, ${r.a2.toFixed(3)}, ${r.a3.toFixed(3)})`);
 
+    // SVG import: rendered to grayscale at the requested size, alpha becomes coverage
+    r = await page.evaluate(async () => {
+      const { state, io } = depthcad; const before = state.root.children.length;
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="10mm" viewBox="0 0 200 100"><rect width="100" height="100" fill="#808080"/><circle cx="150" cy="50" r="30" fill="#fff"/><rect x="140" y="40" width="20" height="20" fill="#f00"/></svg>';
+      const n = await io.importSvgText(svg, { name: 'logo', w: 400 }); const im = state.images[n.params.imageId];
+      const inv = await io.importSvgText(svg, { name: 'logo inverted', w: 400, invert: true }); const im2 = state.images[inv.params.imageId];
+      const at = (a, x, y) => [a.full[y * a.w + x] / 65535, a.cov[y * a.w + x]];
+      let bad = null; try { await io.importSvgText('<html></html>'); } catch (e) { bad = e.message; }
+      const res = { added: state.root.children.length - before, kind: n.kind, size: [im.w, im.h], gray: at(im, 100, 100), white: at(im, 300, 60), red: at(im, 300, 100), empty: at(im, 390, 10), invGray: at(im2, 100, 100), invWhite: at(im2, 300, 60), bad };
+      depthcad.cmd.remove([n.id, inv.id]); return res;
+    });
+    check(r.added === 2 && r.kind === 'image' && r.size[0] === 400 && r.size[1] === 200, 'SVG imports as an image layer at the requested size (' + r.size.join('x') + ')');
+    check(Math.abs(r.gray[0] - 128 / 255) < 0.01 && r.gray[1] === 1 && Math.abs(r.white[0] - 1) < 0.01 && Math.abs(r.red[0] - 0.2126) < 0.01, `SVG brightness becomes height (${r.gray[0].toFixed(3)}, ${r.white[0].toFixed(3)}, red ${r.red[0].toFixed(3)})`);
+    check(r.empty[1] === 0 && Math.abs(r.invGray[0] - 127 / 255) < 0.01 && r.invWhite[0] < 0.01 && r.invWhite[1] === 1, 'SVG transparency stays transparent; invert flips brightness');
+    check(/SVG/.test(r.bad || ''), 'a non-SVG document is rejected (' + r.bad + ')');
+
     // 16-bit PNG export and re-import round trip
     r = await page.evaluate(async () => {
       const bytes = await depthcad.encode16();

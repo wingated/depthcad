@@ -5,6 +5,7 @@ import { onChange } from './commands.js';
 import { undo, redo, canUndo, canRedo, onHistory, commit } from './history.js';
 import { invalidate, startLoop, pruneCaches, clearCaches, renderPreviewNow, previewCache, setInteractive } from './render.js';
 import { importImageFile, importFontFile, importMeshFile, openProjectFile, saveProject, newProject, autosave, restoreAutosave, registerImage, loadProject, renderFull } from './io.js';
+import { importImageOrSvg, importSvgText } from '../ui/svgImport.js';
 import { serialize } from './state.js';
 import { encodeGrayPNG } from '../engine/png.js';
 import { toU16, toU8 } from '../engine/dither.js';
@@ -55,7 +56,7 @@ function wire() {
   $('#bSave').addEventListener('click', saveProject);
   $('#projName').addEventListener('change', e => cmd.setName(e.target.value.trim()));
   $('#bImport').addEventListener('click', () => $('#fileImg').click());
-  $('#fileImg').addEventListener('change', async e => { for (const f of Array.from(e.target.files)) { try { await importImageFile(f); } catch (err) { alert('Could not import image: ' + err.message); } } if (state.root.children.length === 1) fitView(); e.target.value = ''; });
+  $('#fileImg').addEventListener('change', async e => { for (const f of Array.from(e.target.files)) { try { await importImageOrSvg(f); } catch (err) { alert('Could not import image: ' + err.message); } } if (state.root.children.length === 1) fitView(); updateStatus(); e.target.value = ''; });
   $('#fileFont').addEventListener('change', async e => { for (const f of Array.from(e.target.files)) { try { const name = await importFontFile(f); const n = selectedNodes()[0]; if (n && n.kind === 'text') cmd.setParam(n.id, 'family', name); buildProps(); } catch (err) { alert('Could not load font: ' + err.message); } } e.target.value = ''; });
   $('#bRect').addEventListener('click', () => { const n = cmd.add('shape'); rectPreset(n); cmd.setNodeProps(n.id, { name: 'Rect' }); });
   $('#bRing').addEventListener('click', () => { const n = cmd.add('shape'); ringPreset(n); cmd.setNodeProps(n.id, { name: 'Ring' }); });
@@ -100,7 +101,7 @@ function wire() {
         if (/\.(json|dcad)$/i.test(f.name)) { await openProjectFile(f); refreshAll(); autosave(); }
         else if (/\.(ttf|otf|woff2?)$/i.test(f.name)) await importFontFile(f);
         else if (/\.(stl|obj)$/i.test(f.name)) { const id = await importMeshFile(f); openMeshImport({ meshId: id }); }
-        else if (f.type.startsWith('image/')) { const first = !state.root.children.length; await importImageFile(f); if (first) fitView(); }
+        else if (f.type.startsWith('image/') || /\.svg$/i.test(f.name)) { const first = !state.root.children.length; await importImageOrSvg(f); if (first) fitView(); updateStatus(); }
       } catch (err) { alert(err.message); }
     }
   });
@@ -142,7 +143,7 @@ async function pasteFromClipboard() {
 // Debug / scripting API (also used by the headless tests)
 window.depthcad = {
   state, cmd, undo, redo, commit, findNode, serialize, refreshAll, fitView, renderFull,
-  io: { importImageFile, importFontFile, importMeshFile, openProjectFile, saveProject, newProject, registerImage, loadProject }, openMeshImport,
+  io: { importImageFile, importSvgText, importFontFile, importMeshFile, openProjectFile, saveProject, newProject, registerImage, loadProject }, openMeshImport,
   renderPreviewNow, previewCache, setInteractive,
   tools: { installTool, addToolNode, BUILTIN_TOOLS }, agent: { setAdapterFactory, documentSummary }, profiles: { installProfile, openProfileEditor, BUILTIN_PROFILES, newProfile },
   async encode16() { const out = await renderFull(); return encodeGrayPNG(out.w, out.h, toU16(out.height), 16); },

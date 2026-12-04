@@ -147,7 +147,7 @@ canvas.curve{display:block;width:260px;height:160px;border:1px solid var(--borde
     <button id="bSave" title="Save project (Ctrl+S)">Save</button>
     <input type="text" id="projName" value="untitled" style="width:110px" title="Project name">
     <div class="sep"></div>
-    <button id="bImport" class="primary" title="Import a depth map image (8- or 16-bit PNG) as a new layer">+ Image</button>
+    <button id="bImport" class="primary" title="Import a depth map image (8- or 16-bit PNG, or an SVG drawing rendered to grayscale) as a new layer">+ Image</button>
     <button id="bRect" title="Add rectangle layer">+ Rect</button>
     <button id="bRing" title="Add ring / ellipse layer">+ Ring</button>
     <button id="bText" title="Add text layer">+ Text</button>
@@ -182,7 +182,7 @@ canvas.curve{display:block;width:260px;height:160px;border:1px solid var(--borde
     <div class="sep"></div>
     <button id="bExport" class="primary" title="Export grayscale PNG (Ctrl+E)">Export…</button>
     <button id="bHelp" title="Help">?</button>
-    <input type="file" id="fileImg" accept="image/*" multiple style="display:none">
+    <input type="file" id="fileImg" accept="image/*,.svg" multiple style="display:none">
     <input type="file" id="fileProj" accept=".json,.dcad,application/json" style="display:none">
     <input type="file" id="fileFont" accept=".ttf,.otf,.woff,.woff2,font/*" multiple style="display:none">
     <input type="file" id="fileMesh" accept=".stl,.obj" style="display:none">
@@ -600,6 +600,7 @@ const { onChange } = __require('./app/commands.js');
 const { undo, redo, canUndo, canRedo, onHistory, commit } = __require('./app/history.js');
 const { invalidate, startLoop, pruneCaches, clearCaches, renderPreviewNow, previewCache, setInteractive } = __require('./app/render.js');
 const { importImageFile, importFontFile, importMeshFile, openProjectFile, saveProject, newProject, autosave, restoreAutosave, registerImage, loadProject, renderFull } = __require('./app/io.js');
+const { importImageOrSvg, importSvgText } = __require('./ui/svgImport.js');
 const { serialize } = __require('./app/state.js');
 const { encodeGrayPNG } = __require('./engine/png.js');
 const { toU16, toU8 } = __require('./engine/dither.js');
@@ -649,7 +650,7 @@ function wire() {
   $('#bSave').addEventListener('click', saveProject);
   $('#projName').addEventListener('change', e => cmd.setName(e.target.value.trim()));
   $('#bImport').addEventListener('click', () => $('#fileImg').click());
-  $('#fileImg').addEventListener('change', async e => { for (const f of Array.from(e.target.files)) { try { await importImageFile(f); } catch (err) { alert('Could not import image: ' + err.message); } } if (state.root.children.length === 1) fitView(); e.target.value = ''; });
+  $('#fileImg').addEventListener('change', async e => { for (const f of Array.from(e.target.files)) { try { await importImageOrSvg(f); } catch (err) { alert('Could not import image: ' + err.message); } } if (state.root.children.length === 1) fitView(); updateStatus(); e.target.value = ''; });
   $('#fileFont').addEventListener('change', async e => { for (const f of Array.from(e.target.files)) { try { const name = await importFontFile(f); const n = selectedNodes()[0]; if (n && n.kind === 'text') cmd.setParam(n.id, 'family', name); buildProps(); } catch (err) { alert('Could not load font: ' + err.message); } } e.target.value = ''; });
   $('#bRect').addEventListener('click', () => { const n = cmd.add('shape'); rectPreset(n); cmd.setNodeProps(n.id, { name: 'Rect' }); });
   $('#bRing').addEventListener('click', () => { const n = cmd.add('shape'); ringPreset(n); cmd.setNodeProps(n.id, { name: 'Ring' }); });
@@ -694,7 +695,7 @@ function wire() {
         if (/\.(json|dcad)$/i.test(f.name)) { await openProjectFile(f); refreshAll(); autosave(); }
         else if (/\.(ttf|otf|woff2?)$/i.test(f.name)) await importFontFile(f);
         else if (/\.(stl|obj)$/i.test(f.name)) { const id = await importMeshFile(f); openMeshImport({ meshId: id }); }
-        else if (f.type.startsWith('image/')) { const first = !state.root.children.length; await importImageFile(f); if (first) fitView(); }
+        else if (f.type.startsWith('image/') || /\.svg$/i.test(f.name)) { const first = !state.root.children.length; await importImageOrSvg(f); if (first) fitView(); updateStatus(); }
       } catch (err) { alert(err.message); }
     }
   });
@@ -736,7 +737,7 @@ async function pasteFromClipboard() {
 // Debug / scripting API (also used by the headless tests)
 window.depthcad = {
   state, cmd, undo, redo, commit, findNode, serialize, refreshAll, fitView, renderFull,
-  io: { importImageFile, importFontFile, importMeshFile, openProjectFile, saveProject, newProject, registerImage, loadProject }, openMeshImport,
+  io: { importImageFile, importSvgText, importFontFile, importMeshFile, openProjectFile, saveProject, newProject, registerImage, loadProject }, openMeshImport,
   renderPreviewNow, previewCache, setInteractive,
   tools: { installTool, addToolNode, BUILTIN_TOOLS }, agent: { setAdapterFactory, documentSummary }, profiles: { installProfile, openProfileEditor, BUILTIN_PROFILES, newProfile },
   async encode16() { const out = await renderFull(); return encodeGrayPNG(out.w, out.h, toU16(out.height), 16); },
@@ -3218,13 +3219,15 @@ function helpDialog() {
 
 <b>Groups</b> nest layers; moving a group moves its contents. <b>Masks</b> are layers of their own: a mask clips every layer above it in the same group. "Add mask" on a layer wraps it in a group with a mask.
 
-<b>Modifiers</b> (Levels, Curve, Clamp, Feather, Blur, Offset) are applied per layer, in order. A modifier on a group acts on everything in it.
+<b>Modifiers</b> (Levels, Curve, Clamp, Feather, Blur, Sharpen, Offset) are applied per layer, in order. A modifier on a group acts on everything in it.
 
 <b>Canvas</b>: drag a layer to move it, drag handles to scale (<kbd>Shift</kbd> toggles the aspect lock, <kbd>Alt</kbd> scales about the centre), drag the round handle to rotate (<kbd>Shift</kbd> snaps to 15°). <kbd>Shift</kbd>-click adds to the selection; drag on empty space for a marquee. Moving snaps to the document and to other layers (hold <kbd>Ctrl</kbd>/<kbd>Cmd</kbd> to disable). Wheel or pinch to zoom, hold <kbd>Space</kbd> or use the middle/right button to pan, arrow keys nudge (<kbd>Shift</kbd> = 10 px).
 
 <b>Shortcuts</b>: <kbd>Ctrl+Z</kbd>/<kbd>Ctrl+Shift+Z</kbd> undo/redo, <kbd>Ctrl+C</kbd>/<kbd>Ctrl+V</kbd> copy/paste, <kbd>Ctrl+D</kbd> duplicate, <kbd>Ctrl+G</kbd>/<kbd>Ctrl+Shift+G</kbd> group/ungroup, <kbd>Del</kbd> delete, <kbd>Ctrl+A</kbd> select all, <kbd>Ctrl+S</kbd> save, <kbd>Ctrl+O</kbd> open, <kbd>Ctrl+E</kbd> export, <kbd>F</kbd> fit, <kbd>1</kbd> 100%, <kbd>Esc</kbd> deselect.
 
 <b>3D view</b>: drag to orbit, wheel to zoom, right-drag / <kbd>Shift</kbd>-drag to pan.
+
+<b>SVG</b> files import like images: the drawing is rendered to grayscale at a size you choose (brightness becomes height, transparency stays transparent).
 
 Projects (.dcad.json) embed images and fonts. The project is also autosaved in this browser. Export writes 8-bit (dithered) or 16-bit grayscale PNG.`;
   openModal('DepthCAD', body, [btn('Close', closeModal, 'primary')]);
@@ -3844,6 +3847,117 @@ function multiProps(sel) {
 }
 
 Object.defineProperties(__exports, Object.getOwnPropertyDescriptors({ get initProps() { return initProps; }, get refreshProps() { return refreshProps; }, get buildProps() { return buildProps; } }));
+});
+__define('./ui/svgImport.js', function (__exports) {
+// SVG import: the drawing is rasterized by the browser at a chosen pixel size and baked into an ordinary
+// image asset (height = luminance, coverage = alpha), so the project no longer depends on the SVG or on
+// how a particular browser renders it.
+const { state } = __require('./app/state.js');
+const { add } = __require('./app/commands.js');
+const { registerBakedRaster, importImageFile } = __require('./app/io.js');
+const { openModal, closeModal } = __require('./ui/dialogs.js');
+const { el, btn, readAsText, decodeImageEl, setMsg } = __require('./ui/dom.js');
+const MAX_SIDE = 8192;
+const UNIT_PX = { px: 1, pt: 96 / 72, pc: 16, mm: 96 / 25.4, cm: 96 / 2.54, in: 96 };
+function lengthPx(v) { const m = /^\s*([-+]?\d*\.?\d+(?:e[-+]?\d+)?)\s*(px|pt|pc|mm|cm|in)?\s*$/i.exec(v || ''); if (!m) return null; const n = parseFloat(m[1]) * UNIT_PX[(m[2] || 'px').toLowerCase()]; return n > 0 ? n : null; }
+
+// Parse an SVG document and work out its intrinsic size in px. Guarantees a viewBox on the root so the
+// drawing scales when width/height are overridden.
+function parseSvg(text) {
+  const doc = new DOMParser().parseFromString(text, 'image/svg+xml'); const root = doc.documentElement;
+  if (!root || root.localName !== 'svg' || doc.getElementsByTagName('parsererror').length) throw new Error('Not a valid SVG file');
+  const vb = (root.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+  const hasVB = vb.length === 4 && vb.every(isFinite) && vb[2] > 0 && vb[3] > 0;
+  let w = lengthPx(root.getAttribute('width')), h = lengthPx(root.getAttribute('height'));
+  if (hasVB) { if (!w && !h) { w = vb[2]; h = vb[3]; } else if (!w) w = h * vb[2] / vb[3]; else if (!h) h = w * vb[3] / vb[2]; }
+  w = w || 300; h = h || 150; // the CSS default size of a replaced element
+  if (!hasVB) root.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  return { root, w, h };
+}
+
+// Render SVG text to a raster of W x H pixels: height is the luminance (inverted on request), coverage the alpha.
+async function rasterizeSvg(text, W, H, { invert = false } = {}) {
+  const { root } = parseSvg(text);
+  W = Math.max(1, Math.min(MAX_SIDE, Math.round(W))); H = Math.max(1, Math.min(MAX_SIDE, Math.round(H)));
+  root.setAttribute('width', W); root.setAttribute('height', H);
+  const im = await decodeImageEl('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(root)));
+  const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
+  x.drawImage(im, 0, 0, W, H);
+  let d; try { d = x.getImageData(0, 0, W, H).data; } catch (e) { throw new Error('The browser will not read this SVG back (it probably embeds external content)'); }
+  const height = new Float32Array(W * H), coverage = new Float32Array(W * H);
+  for (let i = 0, k = 0; i < height.length; i++, k += 4) {
+    const a = d[k + 3] / 255; if (a <= 0) continue;
+    const lum = (0.2126 * d[k] + 0.7152 * d[k + 1] + 0.0722 * d[k + 2]) / 255;
+    height[i] = invert ? 1 - lum : lum; coverage[i] = a;
+  }
+  return { w: W, h: H, height, coverage };
+}
+
+// Default raster size: fit inside the document, or about 2048 px on the long side for an empty document.
+function defaultSize(w, h) {
+  const s = state.root.children.length ? Math.min(state.doc.w / w, state.doc.h / h) : Math.max(1, 2048 / Math.max(w, h));
+  const k = Math.min(s, MAX_SIDE / Math.max(w, h));
+  return { w: Math.max(1, Math.round(w * k)), h: Math.max(1, Math.round(h * k)) };
+}
+
+// Rasterize and add as an image layer. opts: {name, w, h, invert}; one of w/h may be omitted (aspect is kept).
+async function importSvgText(text, opts = {}) {
+  const nat = parseSvg(text); const def = defaultSize(nat.w, nat.h);
+  const W = opts.w || (opts.h ? opts.h * nat.w / nat.h : def.w), H = opts.h || (opts.w ? opts.w * nat.h / nat.w : def.h);
+  const r = await rasterizeSvg(text, W, H, opts);
+  const id = await registerBakedRaster(r);
+  if (!state.root.children.length) { state.doc.w = r.w; state.doc.h = r.h; }
+  const n = add('image', { imageId: id, zeroAlpha: false }, { name: opts.name || 'SVG', node: { x: state.doc.w / 2, y: state.doc.h / 2 } });
+  setMsg(`Imported ${opts.name || 'SVG'} as a ${r.w}×${r.h} grayscale image`);
+  return n;
+}
+
+// Dialog: choose the raster size and whether to invert. Resolves to the new node, or null when cancelled.
+function svgImportDialog(text, name) {
+  return new Promise((resolve, reject) => {
+    let nat; try { nat = parseSvg(text); } catch (e) { reject(e); return; }
+    const def = defaultSize(nat.w, nat.h); const aspect = nat.w / nat.h;
+    const num = v => { const i = document.createElement('input'); i.type = 'number'; i.min = 1; i.max = MAX_SIDE; i.step = 1; i.value = v; i.style.width = '110px'; return i; };
+    const field = (label, input) => { const r = el('div', 'row'); const l = el('label', null, label); l.style.width = '120px'; r.append(l, input); return r; };
+    const w = num(def.w), h = num(def.h); const inv = document.createElement('input'); inv.type = 'checkbox';
+    w.addEventListener('input', () => { if (+w.value > 0) h.value = Math.max(1, Math.round(+w.value / aspect)); });
+    h.addEventListener('input', () => { if (+h.value > 0) w.value = Math.max(1, Math.round(+h.value * aspect)); });
+    const pv = document.createElement('canvas'); const pk = 260 / Math.max(nat.w, nat.h); pv.width = Math.max(1, Math.round(nat.w * pk)); pv.height = Math.max(1, Math.round(nat.h * pk));
+    pv.style.cssText = 'display:block;margin:8px auto;background:repeating-conic-gradient(#2a2c31 0% 25%,#1c1d21 0% 50%) 0 0/16px 16px;border:1px solid var(--border)';
+    const status = el('div', 'hint');
+    const preview = async () => {
+      try {
+        const r = await rasterizeSvg(text, pv.width, pv.height, { invert: inv.checked }); const x = pv.getContext('2d'); const id = x.createImageData(r.w, r.h);
+        for (let i = 0, k = 0; i < r.height.length; i++, k += 4) { const v = Math.round(r.height[i] * 255); id.data[k] = id.data[k + 1] = id.data[k + 2] = v; id.data[k + 3] = Math.round(r.coverage[i] * 255); }
+        x.putImageData(id, 0, 0);
+      } catch (e) { status.textContent = e.message; }
+    };
+    inv.addEventListener('change', preview);
+    const body = el('div');
+    body.append(pv, field('Width (px)', w), field('Height (px)', h), field('Invert', inv));
+    body.appendChild(el('div', 'hint', `The drawing (${+nat.w.toFixed(1)} × ${+nat.h.toFixed(1)} px as authored) is rendered once at this size and becomes an image layer: brightness becomes height (white is highest, black deepest; Invert swaps them) and transparent areas stay transparent. Pick the size it will have in the document, since scaling the layer up later only enlarges the pixels. ${state.root.children.length ? `The document is ${state.doc.w}×${state.doc.h}.` : 'The document is empty, so it will take this size.'}`));
+    body.appendChild(status);
+    let result = null, busy = false;
+    openModal('Import SVG: ' + name, body, [
+      btn('Cancel', closeModal, ''),
+      btn('Import', async () => {
+        if (busy) return; busy = true; status.textContent = 'Rendering…';
+        try { result = await importSvgText(text, { name, w: +w.value || def.w, h: +h.value || def.h, invert: inv.checked }); closeModal(); }
+        catch (e) { busy = false; status.textContent = 'Import failed: ' + e.message; }
+      }, 'primary'),
+    ], () => resolve(result));
+    preview();
+  });
+}
+
+const isSvg = f => f.type === 'image/svg+xml' || /\.svg$/i.test(f.name);
+// Import any image file: SVGs go through the size dialog, everything else straight in.
+async function importImageOrSvg(file) {
+  if (!isSvg(file)) return importImageFile(file);
+  return svgImportDialog(await readAsText(file), file.name.replace(/\.[^.]+$/, ''));
+}
+
+Object.defineProperties(__exports, Object.getOwnPropertyDescriptors({ get parseSvg() { return parseSvg; }, get rasterizeSvg() { return rasterizeSvg; }, get importSvgText() { return importSvgText; }, get svgImportDialog() { return svgImportDialog; }, get importImageOrSvg() { return importImageOrSvg; } }));
 });
 __define('./ui/tools.js', function (__exports) {
 // Tools menu, tool editor, import/export, and the user's tool library (IndexedDB).

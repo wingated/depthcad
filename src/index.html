@@ -147,7 +147,7 @@ canvas.curve{display:block;width:260px;height:160px;border:1px solid var(--borde
     <button id="bSave" title="Save project (Ctrl+S)">Save</button>
     <input type="text" id="projName" value="untitled" style="width:110px" title="Project name">
     <div class="sep"></div>
-    <button id="bImport" class="primary" title="Import a depth map image (8- or 16-bit PNG) as a new layer">+ Image</button>
+    <button id="bImport" class="primary" title="Import a depth map image (8- or 16-bit PNG, or an SVG drawing rendered to grayscale) as a new layer">+ Image</button>
     <button id="bRect" title="Add rectangle layer">+ Rect</button>
     <button id="bRing" title="Add ring / ellipse layer">+ Ring</button>
     <button id="bText" title="Add text layer">+ Text</button>
@@ -182,7 +182,7 @@ canvas.curve{display:block;width:260px;height:160px;border:1px solid var(--borde
     <div class="sep"></div>
     <button id="bExport" class="primary" title="Export grayscale PNG (Ctrl+E)">Export…</button>
     <button id="bHelp" title="Help">?</button>
-    <input type="file" id="fileImg" accept="image/*" multiple style="display:none">
+    <input type="file" id="fileImg" accept="image/*,.svg" multiple style="display:none">
     <input type="file" id="fileProj" accept=".json,.dcad,application/json" style="display:none">
     <input type="file" id="fileFont" accept=".ttf,.otf,.woff,.woff2,font/*" multiple style="display:none">
     <input type="file" id="fileMesh" accept=".stl,.obj" style="display:none">
